@@ -1,0 +1,8 @@
+{
+  "hooks": {
+    "after:bump": "node scripts/sync-server-json-version.js"
+  },
+  "npm": {
+    "stage": true
+  }
+}

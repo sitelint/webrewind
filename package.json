@@ -1,0 +1,69 @@
+{
+  "name": "@sitelint/webrewind",
+  "version": "0.0.1",
+  "description": "Record and replay the web - independent DOM mutation + interaction capture for runtime issue reproduction.",
+  "license": "MPL-2.0",
+  "author": {
+    "name": "SiteLint"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/sitelint/webrewind.git"
+  },
+  "type": "module",
+  "main": "./dist/index.js",
+  "files": [
+    "dist/"
+  ],
+  "scripts": {
+    "build": "tsc",
+    "lint": "npm run lint:markdown && npm run lint:scripts && dpdm --transform=true --tree=false --warning=false ./src/index.ts",
+    "lint:markdown": "markdownlint \"**/*.md\" --config=.markdownlint.json --ignore-path=.markdownlintignore",
+    "lint:scripts": "oxlint --fix",
+    "test": "node --no-warnings --import tsx --import ./src/.test-helpers/setup.ts --test src/*.test.ts",
+    "prepack": "npm run build",
+    "release": "release-it --config release-it.json",
+    "start": "node ./dist/index.js",
+    "check": "tsc --noEmit"
+  },
+  "exports": {
+    ".": {
+      "import": {
+        "types": "./dist/index.d.ts",
+        "default": "./dist/index.js"
+      },
+      "require": {
+        "types": "./dist/index.d.cts",
+        "default": "./dist/index.js"
+      }
+    }
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "keywords": [
+    "devtools",
+    "dom",
+    "mutation-observer",
+    "product-analytics",
+    "real-user-monitoring",
+    "record",
+    "replay",
+    "session-replay",
+    "webrewind"
+  ],
+  "engines": {
+    "node": ">=20"
+  },
+  "devDependencies": {
+    "@types/jsdom": "30.0.0",
+    "@types/node": "26.6.11",
+    "dpdm": "4.3.0",
+    "jsdom": "31.0.1",
+    "markdownlint-cli": "0.50.1",
+    "oxlint": "1.94.0",
+    "release-it": "21.1.3",
+    "tsx": "4.23.15",
+    "typescript": "7.0.2"
+  }
+}

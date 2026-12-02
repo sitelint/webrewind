@@ -1,0 +1,102 @@
+import { JSDOM, type DOMWindow } from 'jsdom';
+
+const dom = new JSDOM('', {
+  contentType: 'text/html',
+  url: 'https://localhost/'
+});
+
+const domWindow = dom.window as DOMWindow & typeof globalThis;
+
+Object.defineProperty(globalThis, 'window', {
+  configurable: true,
+  value: domWindow,
+  writable: true
+});
+
+Object.defineProperty(globalThis, 'document', {
+  configurable: true,
+  value: domWindow.document,
+  writable: true
+});
+
+Object.defineProperty(globalThis, 'addEventListener', {
+  configurable: true,
+  value: domWindow.addEventListener.bind(domWindow),
+  writable: true
+});
+
+Object.defineProperty(globalThis, 'removeEventListener', {
+  configurable: true,
+  value: domWindow.removeEventListener.bind(domWindow),
+  writable: true
+});
+
+Object.defineProperty(globalThis, 'dispatchEvent', {
+  configurable: true,
+  value: domWindow.dispatchEvent.bind(domWindow),
+  writable: true
+});
+
+Object.defineProperty(globalThis, 'Event', {
+  configurable: true,
+  value: domWindow.Event,
+  writable: true
+});
+
+Object.defineProperty(globalThis, 'MutationObserver', {
+  configurable: true,
+  value: domWindow.MutationObserver,
+  writable: true
+});
+
+Object.defineProperty(globalThis, 'requestAnimationFrame', {
+  configurable: true,
+  value: (cb: (time: number) => void): number => {
+    return globalThis.setTimeout((): void => cb(0), 0) as unknown as number;
+  },
+  writable: true
+});
+
+Object.defineProperty(globalThis, 'cancelAnimationFrame', {
+  configurable: true,
+  value: (id: number): void => {
+    globalThis.clearTimeout(id);
+  },
+  writable: true
+});
+
+Object.defineProperty(globalThis, 'HTMLElement', {
+  configurable: true,
+  value: domWindow.HTMLElement,
+  writable: true
+});
+
+Object.defineProperty(globalThis, 'Element', {
+  configurable: true,
+  value: domWindow.Element,
+  writable: true
+});
+
+Object.defineProperty(globalThis, 'HTMLInputElement', {
+  configurable: true,
+  value: domWindow.HTMLInputElement,
+  writable: true
+});
+
+Object.defineProperty(globalThis, 'location', {
+  configurable: true,
+  value: domWindow.location,
+  writable: true
+});
+
+Object.defineProperty(globalThis, 'Node', {
+  configurable: true,
+  value: domWindow.Node,
+  writable: true
+});
+
+Object.defineProperty(globalThis, 'DOMRect', {
+  configurable: true,
+  value: domWindow.DOMRect,
+  writable: true
+});
