@@ -1,6 +1,6 @@
 {
   "name": "@sitelint/webrewind",
-  "version": "0.0.1",
+  "version": "0.0.2",
   "description": "Record and replay the web - independent DOM mutation + interaction capture for runtime issue reproduction.",
   "license": "MPL-2.0",
   "author": {
