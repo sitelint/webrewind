@@ -65,6 +65,18 @@ Object.defineProperty(globalThis, 'cancelAnimationFrame', {
   writable: true
 });
 
+Object.defineProperty(globalThis, 'getComputedStyle', {
+  configurable: true,
+  value: domWindow.getComputedStyle.bind(domWindow),
+  writable: true
+});
+
+Object.defineProperty(globalThis, 'ShadowRoot', {
+  configurable: true,
+  value: domWindow.ShadowRoot,
+  writable: true
+});
+
 Object.defineProperty(globalThis, 'HTMLElement', {
   configurable: true,
   value: domWindow.HTMLElement,

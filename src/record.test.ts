@@ -36,6 +36,10 @@ describe('record', () => {
 
     assert.ok(events.length > 0);
     assert.strictEqual(events[0]!.type, 2); // EventType.FullSnapshot
+
+    const snapshot: Record<string, unknown> = events[0]!.data as Record<string, unknown>;
+
+    assert.strictEqual(typeof snapshot.backgroundColor, 'string');
   });
 
   it('stops emitting events after stop() is called', () => {
@@ -105,5 +109,46 @@ describe('record', () => {
       assert.ok(typeof event.timestamp === 'number');
       assert.ok(event.data !== undefined);
     }
+  });
+
+  it('records mutation selectors from root to target', () => {
+    const events: eventWithTime[] = [];
+    const result = record({
+      emit: (event: eventWithTime): void => {
+        events.push(event);
+      },
+      recordDOM: false
+    });
+
+    assert.ok(result !== undefined);
+
+    const child = globalThis.document.createElement('div');
+
+    child.id = 'selector-order-child';
+    globalThis.document.body.appendChild(child);
+
+    return new Promise<void>((resolve) => {
+      globalThis.setTimeout((): void => {
+        result.stop();
+        child.remove();
+
+        const childListEvent = events.find((event: eventWithTime): boolean => {
+          return (
+            event.type === 3 &&
+            typeof event.data === 'object' &&
+            event.data !== null &&
+            (event.data as Record<string, unknown>).mutationType === 'childList'
+          );
+        });
+
+        assert.ok(childListEvent !== undefined);
+
+        const data: Record<string, unknown> = childListEvent.data as Record<string, unknown>;
+
+        assert.strictEqual(data.target, 'html > body');
+
+        resolve();
+      }, 50);
+    });
   });
 });

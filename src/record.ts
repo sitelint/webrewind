@@ -1,13 +1,77 @@
 import type { eventWithTime, recordOptions, SamplingStrategy } from './types';
 import { EventType, IncrementalSource } from './types';
 
-const START_TIME: number = globalThis.Date.now();
+export const RECORDING_START_TIME: number = globalThis.Date.now();
 const MAX_BUFFER_EVENTS: number = 5000;
+const MAX_MUTATION_HTML_LENGTH: number = 4000;
+const MUTATION_TYPE_ATTRIBUTES = 'attributes';
+const MUTATION_TYPE_CHILD_LIST = 'childList';
+const TRANSPARENT_COLOR = 'rgba(0, 0, 0, 0)';
+const TRANSPARENT_KEYWORD = 'transparent';
 const _MOUSEMOVE_THROTTLE_MS: number = 100;
 const SCROLL_THROTTLE_MS: number = 150;
 
 function getRelativeTime(): number {
-  return globalThis.Date.now() - START_TIME;
+  return globalThis.Date.now() - RECORDING_START_TIME;
+}
+
+function resolveElement(node: Node | null): Element | null {
+  if (node === null) {
+    return null;
+  }
+
+  if (node instanceof globalThis.Element) {
+    return node;
+  }
+
+  return node.parentElement;
+}
+
+function serializeNode(node: Node): string {
+  if (node.nodeType === globalThis.Node.ELEMENT_NODE) {
+    return (node as Element).outerHTML;
+  }
+
+  return node.textContent ?? '';
+}
+
+function collectMutationData(mutation: MutationRecord): Record<string, unknown> {
+  const target: Element | null = resolveElement(mutation.target);
+
+  if (mutation.type === MUTATION_TYPE_CHILD_LIST) {
+    const nextSibling: Element | null =
+      mutation.nextSibling instanceof globalThis.Element ? mutation.nextSibling : null;
+
+    return {
+      addedHtml: Array.from(mutation.addedNodes).map(serializeNode).join('').slice(0, MAX_MUTATION_HTML_LENGTH),
+      mutationType: mutation.type,
+      nextSibling: buildCssSelector(nextSibling),
+      removedHtml: Array.from(mutation.removedNodes).map(serializeNode).join('').slice(0, MAX_MUTATION_HTML_LENGTH),
+      source: IncrementalSource.MouseMove,
+      target: buildCssSelector(target)
+    };
+  }
+
+  if (mutation.type === MUTATION_TYPE_ATTRIBUTES) {
+    const attributeName: string | null = mutation.attributeName;
+
+    return {
+      attributeName,
+      mutationType: mutation.type,
+      newValue: target !== null && attributeName !== null ? target.getAttribute(attributeName) : null,
+      oldValue: mutation.oldValue,
+      source: IncrementalSource.MouseMove,
+      target: buildCssSelector(target)
+    };
+  }
+
+  return {
+    mutationType: mutation.type,
+    newValue: mutation.target.textContent ?? '',
+    oldValue: mutation.oldValue,
+    source: IncrementalSource.MouseMove,
+    target: buildCssSelector(target)
+  };
 }
 
 function createEvent(type: EventType, data: unknown): eventWithTime {
@@ -43,7 +107,7 @@ function buildCssSelector(target: Element | null): string {
     current = current.parentElement;
   }
 
-  return parts.join(' > ');
+  return parts.reverse().join(' > ');
 }
 
 function getAccessibleName(target: Element): string {
@@ -87,8 +151,33 @@ function isSensitiveInput(target: Element): boolean {
   return type === 'password' || type === 'search';
 }
 
+function isOpaqueColor(color: string): boolean {
+  if (color.length === 0) {
+    return false;
+  }
+
+  return color !== TRANSPARENT_KEYWORD && color !== TRANSPARENT_COLOR;
+}
+
+/**
+ * The wheel of the recorded page must survive into the platform viewer, which
+ * may run in the opposite color scheme.
+ */
+function resolvePageBackgroundColor(): string {
+  const bodyColor: string = globalThis.getComputedStyle(globalThis.document.body).backgroundColor;
+
+  if (isOpaqueColor(bodyColor)) {
+    return bodyColor;
+  }
+
+  const rootColor: string = globalThis.getComputedStyle(globalThis.document.documentElement).backgroundColor;
+
+  return isOpaqueColor(rootColor) ? rootColor : '';
+}
+
 function captureFullSnapshot(): unknown {
   return {
+    backgroundColor: resolvePageBackgroundColor(),
     html: globalThis.document.documentElement.outerHTML,
     title: globalThis.document.title,
     url: globalThis.location.href,
@@ -134,28 +223,26 @@ export function record(options: recordOptions): { stop: () => void } | undefined
       return;
     }
 
-    mutationObserver = new globalThis.MutationObserver((mutations: MutationRecord[]): void => {
+    const onMutations = (mutations: MutationRecord[]): void => {
       if (isRecording === false) {
         return;
       }
 
       for (const mutation of mutations) {
-        emitEvent(createEvent(EventType.IncrementalSnapshot, {
-          attributeName: mutation.attributeName,
-          mutationType: mutation.type,
-          oldValue: mutation.oldValue,
-          source: IncrementalSource.MouseMove,
-          target: buildCssSelector(mutation.target as Element)
-        }));
+        emitEvent(createEvent(EventType.IncrementalSnapshot, collectMutationData(mutation)));
       }
-    });
+    };
+
+    mutationObserver = new globalThis.MutationObserver(onMutations);
 
     try {
       mutationObserver.observe(globalThis.document.documentElement, {
+        attributeOldValue: true,
         attributes: true,
+        characterData: true,
+        characterDataOldValue: true,
         childList: true,
-        subtree: true,
-        characterData: true
+        subtree: true
       });
     } catch (error) {
       console.error('[webrewind.record] MutationObserver failed', error);

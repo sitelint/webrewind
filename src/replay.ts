@@ -1,4 +1,19 @@
 import type { eventWithTime, playerConfig, ReplayerEventName, ReplayerEventHandler, ReplayerEvents } from './types';
+import { EventType, IncrementalSource } from './types';
+
+type ReplayContainer = ShadowRoot | Element;
+type ReplayRoot = ShadowRoot | HTMLElement;
+
+const SELECTOR_SEPARATOR = ' > ';
+const HTML_ROOT_TAG = 'html';
+const BODY_TAG = 'body';
+const MUTATION_TYPE_ATTRIBUTES = 'attributes';
+const MUTATION_TYPE_CHARACTER_DATA = 'characterData';
+const MUTATION_TYPE_CHILD_LIST = 'childList';
+const EVENT_TYPE_CLICK = 'click';
+const EVENT_TYPE_VISIBILITY_CHANGE = 'visibilitychange';
+const TRANSPARENT_COLOR = 'rgba(0, 0, 0, 0)';
+const TRANSPARENT_KEYWORD = 'transparent';
 
 function createWrapperElement(): HTMLElement {
   const wrapper: HTMLElement = globalThis.document.createElement('div');
@@ -7,7 +22,6 @@ function createWrapperElement(): HTMLElement {
   wrapper.style.width = '100%';
   wrapper.style.height = '100%';
   wrapper.style.overflow = 'auto';
-  wrapper.style.backgroundColor = '#ffffff';
   wrapper.style.fontFamily = 'system-ui, -apple-system, sans-serif';
   wrapper.style.fontSize = '14px';
   wrapper.style.lineHeight = '1.5';
@@ -15,89 +29,372 @@ function createWrapperElement(): HTMLElement {
   return wrapper;
 }
 
-function applyIncrementalEvent(wrapper: HTMLElement, event: eventWithTime): void {
+function createContentRoot(wrapper: HTMLElement): ReplayRoot {
+  if (typeof wrapper.attachShadow !== 'function') {
+    return wrapper;
+  }
+
+  return wrapper.attachShadow({ mode: 'open' });
+}
+
+function getHostElement(root: ReplayRoot): Element {
+  if (root instanceof globalThis.ShadowRoot) {
+    return root.host;
+  }
+
+  return root;
+}
+
+function readString(source: Record<string, unknown>, key: string): string | null {
+  const value: unknown = source[key];
+
+  return typeof value === 'string' ? value : null;
+}
+
+/**
+ * Recorded selectors are absolute (`html > body > ...`). The replay root holds
+ * only the body markup, so the document-level segments are dropped. Legacy
+ * captures wrote the segments in reverse order, so those are re-ordered first.
+ */
+function normalizeSelector(selector: string): string {
+  const parts: string[] = selector.split(SELECTOR_SEPARATOR);
+  const isLegacyOrder: boolean =
+    parts.length > 1 && parts[0] !== HTML_ROOT_TAG && parts[parts.length - 1] === HTML_ROOT_TAG;
+  const ordered: string[] = isLegacyOrder ? [...parts].reverse() : parts;
+  const isDocumentSelector: boolean =
+    ordered.length >= 2 && ordered[0] === HTML_ROOT_TAG && ordered[1].startsWith(BODY_TAG);
+
+  if (isDocumentSelector === false) {
+    return ordered.join(SELECTOR_SEPARATOR);
+  }
+
+  return ordered.slice(2).join(SELECTOR_SEPARATOR);
+}
+
+function findElement(root: ReplayContainer, selector: string): Element | null {
+  const normalized: string = normalizeSelector(selector);
+
+  if (normalized.length === 0) {
+    return null;
+  }
+
+  try {
+    return root.querySelector(normalized);
+  } catch (error) {
+    console.error('[webrewind.Replayer] Invalid selector', selector, error);
+
+    return null;
+  }
+}
+
+function resolveContainer(root: ReplayRoot, selector: string): ReplayContainer | null {
+  if (normalizeSelector(selector).length === 0) {
+    return root;
+  }
+
+  return findElement(root, selector);
+}
+
+function serializeNode(node: Node): string {
+  if (node.nodeType === globalThis.Node.ELEMENT_NODE) {
+    return (node as Element).outerHTML;
+  }
+
+  return node.textContent ?? '';
+}
+
+function isOpaqueColor(color: string | null): boolean {
+  if (color === null || color.length === 0) {
+    return false;
+  }
+
+  return color !== TRANSPARENT_KEYWORD && color !== TRANSPARENT_COLOR;
+}
+
+/**
+ * Replay background is data-driven: a recorded light page stays light in the
+ * platform's dark mode and vice versa, so no CSS class can express it.
+ */
+function setHostBackgroundColor(root: ReplayRoot, color: string): void {
+  const host: Element = getHostElement(root);
+
+  if (host instanceof globalThis.HTMLElement) {
+    host.style.backgroundColor = color;
+  }
+}
+
+function applyBackgroundColor(root: ReplayRoot, snapshot: Record<string, unknown>): void {
+  const recordedColor: string | null = readString(snapshot, 'backgroundColor');
+
+  if (recordedColor !== null && isOpaqueColor(recordedColor)) {
+    setHostBackgroundColor(root, recordedColor);
+
+    return;
+  }
+
+  const bodyColor: string = globalThis.getComputedStyle(globalThis.document.body).backgroundColor;
+
+  if (isOpaqueColor(bodyColor) === false) {
+    return;
+  }
+
+  setHostBackgroundColor(root, bodyColor);
+}
+
+function renderFullSnapshot(root: ReplayRoot, snapshot: Record<string, unknown>): void {
+  applyBackgroundColor(root, snapshot);
+
+  const html: string | null = readString(snapshot, 'html');
+
+  if (html === null || html.length === 0) {
+    return;
+  }
+
+  const template: HTMLTemplateElement = globalThis.document.createElement('template');
+
+  template.innerHTML = html;
+  root.innerHTML = template.innerHTML;
+}
+
+function removeMatchingChild(container: ReplayContainer, removedHtml: string): void {
+  if (removedHtml.length === 0) {
+    return;
+  }
+
+  const match: Node | undefined = Array.from(container.childNodes).find((child: Node): boolean => {
+    return serializeNode(child) === removedHtml;
+  });
+
+  if (match === undefined) {
+    return;
+  }
+
+  container.removeChild(match);
+}
+
+function insertHtml(container: ReplayContainer, addedHtml: string, nextSibling: string | null): void {
+  if (addedHtml.length === 0) {
+    return;
+  }
+
+  const template: HTMLTemplateElement = globalThis.document.createElement('template');
+
+  template.innerHTML = addedHtml;
+
+  const reference: Node | null =
+    nextSibling === null || nextSibling.length === 0 ? null : findElement(container, nextSibling);
+
+  container.insertBefore(template.content, reference);
+}
+
+function applyAttributeMutation(root: ReplayRoot, record: Record<string, unknown>): void {
+  const selector: string | null = readString(record, 'target');
+
+  if (selector === null) {
+    return;
+  }
+
+  const element: Element | null = findElement(root, selector);
+  const attributeName: string | null = readString(record, 'attributeName');
+
+  if (element === null || attributeName === null) {
+    return;
+  }
+
+  const newValue: string | null = readString(record, 'newValue');
+
+  if (newValue === null) {
+    element.removeAttribute(attributeName);
+
+    return;
+  }
+
+  element.setAttribute(attributeName, newValue);
+}
+
+function applyCharacterDataMutation(root: ReplayRoot, record: Record<string, unknown>): void {
+  const selector: string | null = readString(record, 'target');
+
+  if (selector === null) {
+    return;
+  }
+
+  const element: Element | null = findElement(root, selector);
+  const newValue: string | null = readString(record, 'newValue');
+
+  if (element === null || newValue === null) {
+    return;
+  }
+
+  const textNode: Node | undefined = Array.from(element.childNodes).find((child: Node): boolean => {
+    return child.nodeType === globalThis.Node.TEXT_NODE;
+  });
+
+  if (textNode === undefined) {
+    element.textContent = newValue;
+
+    return;
+  }
+
+  textNode.textContent = newValue;
+}
+
+function applyChildListMutation(root: ReplayRoot, record: Record<string, unknown>): void {
+  const selector: string | null = readString(record, 'target');
+
+  if (selector === null) {
+    return;
+  }
+
+  const container: ReplayContainer | null = resolveContainer(root, selector);
+
+  if (container === null) {
+    return;
+  }
+
+  const removedHtml: string | null = readString(record, 'removedHtml');
+
+  if (removedHtml !== null) {
+    removeMatchingChild(container, removedHtml);
+  }
+
+  const addedHtml: string | null = readString(record, 'addedHtml');
+
+  if (addedHtml === null) {
+    return;
+  }
+
+  insertHtml(container, addedHtml, readString(record, 'nextSibling'));
+}
+
+function createIndicator(text: string, backgroundColor: string, borderColor: string): HTMLElement {
+  const indicator: HTMLElement = globalThis.document.createElement('div');
+
+  indicator.textContent = text;
+  indicator.style.position = 'absolute';
+  indicator.style.backgroundColor = backgroundColor;
+  indicator.style.border = `2px solid ${borderColor}`;
+  indicator.style.borderRadius = '4px';
+  indicator.style.padding = '2px 6px';
+  indicator.style.fontSize = '12px';
+  indicator.style.zIndex = '10000';
+  indicator.style.transform = 'translate(-50%, -50%)';
+
+  return indicator;
+}
+
+function applyClickEvent(root: ReplayRoot, record: Record<string, unknown>): void {
+  const selector: string | null = readString(record, 'target');
+
+  if (selector === null) {
+    return;
+  }
+
+  const element: Element | null = findElement(root, selector);
+
+  if (element === null) {
+    return;
+  }
+
+  const label: string = readString(record, 'label') ?? EVENT_TYPE_CLICK;
+  const indicator: HTMLElement = createIndicator(`👆 ${label}`, 'rgba(255, 165, 0, 0.3)', '#ffa500');
+  const rect: DOMRect = element.getBoundingClientRect();
+  const hostRect: DOMRect = getHostElement(root).getBoundingClientRect();
+
+  indicator.style.left = `${rect.left - hostRect.left + rect.width / 2}px`;
+  indicator.style.top = `${rect.top - hostRect.top + rect.height / 2}px`;
+
+  root.appendChild(indicator);
+
+  globalThis.setTimeout((): void => {
+    indicator.remove();
+  }, 1500);
+}
+
+function applyVisibilityEvent(root: ReplayRoot, record: Record<string, unknown>): void {
+  const state: string | null = readString(record, 'visibilityState');
+
+  if (state === null) {
+    return;
+  }
+
+  const indicator: HTMLElement = createIndicator(`👁️ visibility: ${state}`, 'rgba(100, 100, 255, 0.3)', '#6464ff');
+
+  indicator.style.top = '8px';
+  indicator.style.right = '8px';
+  indicator.style.left = 'auto';
+  indicator.style.transform = 'none';
+
+  root.appendChild(indicator);
+
+  globalThis.setTimeout((): void => {
+    indicator.remove();
+  }, 2000);
+}
+
+function applyScrollEvent(root: ReplayRoot, record: Record<string, unknown>): void {
+  const host: Element = getHostElement(root);
+
+  host.scrollLeft = Number(record.scrollX ?? 0);
+  host.scrollTop = Number(record.scrollY ?? 0);
+}
+
+function applyIncrementalEvent(root: ReplayRoot, event: eventWithTime): void {
   const data: unknown = event.data;
 
   if (data === null || typeof data !== 'object') {
     return;
   }
 
-  const recordData: Record<string, unknown> = data as Record<string, unknown>;
+  const record: Record<string, unknown> = data as Record<string, unknown>;
+  const interactionType: string | null = readString(record, 'type');
 
-  if (recordData.type === 'click' && recordData.target) {
-    const selector: string | undefined = recordData.target as string | undefined;
+  if (interactionType === EVENT_TYPE_CLICK) {
+    applyClickEvent(root, record);
 
-    if (typeof selector !== 'string') {
-      return;
-    }
-
-    const element: Element | null = wrapper.querySelector(selector);
-
-    if (element !== null) {
-      const clickIndicator: HTMLElement = globalThis.document.createElement('div');
-
-      clickIndicator.textContent = `👆 ${recordData.label ?? 'click'}`;
-      clickIndicator.style.position = 'absolute';
-      clickIndicator.style.backgroundColor = 'rgba(255, 165, 0, 0.3)';
-      clickIndicator.style.border = '2px solid #ffa500';
-      clickIndicator.style.borderRadius = '4px';
-      clickIndicator.style.padding = '2px 6px';
-      clickIndicator.style.fontSize = '12px';
-      clickIndicator.style.zIndex = '10000';
-      clickIndicator.style.left = `${Number(recordData.clientX ?? 0)}px`;
-      clickIndicator.style.top = `${Number(recordData.clientY ?? 0)}px`;
-      clickIndicator.style.transform = 'translate(-50%, -50%)';
-
-      const rect: DOMRect | null = element.getBoundingClientRect();
-      const wrapperRect: DOMRect = wrapper.getBoundingClientRect();
-
-      if (rect !== null) {
-        clickIndicator.style.left = `${rect.left - wrapperRect.left + rect.width / 2}px`;
-        clickIndicator.style.top = `${rect.top - wrapperRect.top + rect.height / 2}px`;
-      }
-
-      wrapper.appendChild(clickIndicator);
-
-      globalThis.setTimeout((): void => {
-        clickIndicator.remove();
-      }, 1500);
-    }
+    return;
   }
 
-  if (recordData.type === 'visibilitychange') {
-    const state: string | undefined = recordData.visibilityState as string | undefined;
+  if (interactionType === EVENT_TYPE_VISIBILITY_CHANGE) {
+    applyVisibilityEvent(root, record);
 
-    if (typeof state === 'string') {
-      const indicator: HTMLElement = globalThis.document.createElement('div');
+    return;
+  }
 
-      indicator.textContent = `👁️ visibility: ${state}`;
-      indicator.style.position = 'absolute';
-      indicator.style.backgroundColor = 'rgba(100, 100, 255, 0.3)';
-      indicator.style.border = '1px solid #6464ff';
-      indicator.style.borderRadius = '4px';
-      indicator.style.padding = '4px 8px';
-      indicator.style.fontSize = '12px';
-      indicator.style.zIndex = '10000';
-      indicator.style.top = '8px';
-      indicator.style.right = '8px';
+  const mutationType: string | null = readString(record, 'mutationType');
 
-      wrapper.appendChild(indicator);
+  if (mutationType === MUTATION_TYPE_ATTRIBUTES) {
+    applyAttributeMutation(root, record);
 
-      globalThis.setTimeout((): void => {
-        indicator.remove();
-      }, 2000);
-    }
+    return;
+  }
+
+  if (mutationType === MUTATION_TYPE_CHARACTER_DATA) {
+    applyCharacterDataMutation(root, record);
+
+    return;
+  }
+
+  if (mutationType === MUTATION_TYPE_CHILD_LIST) {
+    applyChildListMutation(root, record);
+
+    return;
+  }
+
+  if (record.source === IncrementalSource.Scroll) {
+    applyScrollEvent(root, record);
   }
 }
 
 export class Replayer {
-  private events: eventWithTime[];
-  private config: playerConfig;
-  private isPlayingValue: boolean;
   private animationFrameId: ReturnType<typeof globalThis.requestAnimationFrame> | null;
-  private startTime: number;
+  private config: playerConfig;
+  private contentRoot: ReplayRoot;
   private eventIndex: number;
   private eventListeners: Map<string, Set<ReplayerEventHandler<ReplayerEventName>>>;
+  private events: eventWithTime[];
+  private isPlayingValue: boolean;
+  private startTime: number;
   public wrapper: HTMLElement;
 
   constructor(events: Array<eventWithTime | string>, config: Partial<playerConfig>) {
@@ -111,14 +408,31 @@ export class Replayer {
 
     this.events = events.filter((e): e is eventWithTime => typeof e === 'object' && e !== null && 'type' in e && 'timestamp' in e);
     this.config = { ...defaultConfig, ...config } as playerConfig;
-    this.isPlayingValue = false;
     this.animationFrameId = null;
-    this.startTime = 0;
     this.eventIndex = 0;
     this.eventListeners = new Map();
+    this.isPlayingValue = false;
+    this.startTime = 0;
     this.wrapper = createWrapperElement();
+    this.contentRoot = createContentRoot(this.wrapper);
 
     this.config.root.appendChild(this.wrapper);
+  }
+
+  private applyEvent(event: eventWithTime): void {
+    const data: unknown = event.data;
+
+    if (data === null || typeof data !== 'object') {
+      return;
+    }
+
+    if (event.type === EventType.FullSnapshot) {
+      renderFullSnapshot(this.contentRoot, data as Record<string, unknown>);
+
+      return;
+    }
+
+    applyIncrementalEvent(this.contentRoot, event);
   }
 
   private emit<T extends ReplayerEventName>(event: T, payload: ReplayerEvents[T]): void {
@@ -137,7 +451,7 @@ export class Replayer {
   }
 
   private tick(): void {
-    if (!this.isPlayingValue) {
+    if (this.isPlayingValue === false) {
       return;
     }
 
@@ -148,7 +462,7 @@ export class Replayer {
       const event: eventWithTime = this.events[this.eventIndex]!;
 
       try {
-        applyIncrementalEvent(this.wrapper, event);
+        this.applyEvent(event);
       } catch (error) {
         console.error('[webrewind.Replayer] Failed to apply event', error);
       }
