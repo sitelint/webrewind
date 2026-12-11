@@ -151,4 +151,49 @@ describe('record', () => {
       }, 50);
     });
   });
+
+  it('escapes special characters in recorded selectors', () => {
+    const events: eventWithTime[] = [];
+    const result = record({
+      emit: (event: eventWithTime): void => {
+        events.push(event);
+      },
+      recordDOM: false
+    });
+
+    assert.ok(result !== undefined);
+
+    const child = globalThis.document.createElement('div');
+
+    child.className = 'xl:row-start-3';
+    child.id = 'escaped:child';
+    globalThis.document.body.appendChild(child);
+    child.setAttribute('data-state', 'open');
+
+    return new Promise<void>((resolve) => {
+      globalThis.setTimeout((): void => {
+        result.stop();
+
+        const attributeEvent = events.find((event: eventWithTime): boolean => {
+          return (
+            event.type === 3 &&
+            typeof event.data === 'object' &&
+            event.data !== null &&
+            (event.data as Record<string, unknown>).mutationType === 'attributes'
+          );
+        });
+
+        assert.ok(attributeEvent !== undefined);
+
+        const data: Record<string, unknown> = attributeEvent.data as Record<string, unknown>;
+        const selector: string = data.target as string;
+
+        assert.ok(selector.includes('xl\\:row-start-3'));
+        assert.strictEqual(globalThis.document.querySelector(selector), child);
+
+        child.remove();
+        resolve();
+      }, 50);
+    });
+  });
 });

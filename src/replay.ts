@@ -5,6 +5,8 @@ type ReplayContainer = ShadowRoot | Element;
 type ReplayRoot = ShadowRoot | HTMLElement;
 
 const SELECTOR_SEPARATOR = ' > ';
+const SELECTOR_CLASS_MARKER = '.';
+const SEGMENT_PATTERN = /^([^#.]*)(?:#([^.]*))?(.*)$/;
 const HTML_ROOT_TAG = 'html';
 const BODY_TAG = 'body';
 const MUTATION_TYPE_ATTRIBUTES = 'attributes';
@@ -14,6 +16,12 @@ const EVENT_TYPE_CLICK = 'click';
 const EVENT_TYPE_VISIBILITY_CHANGE = 'visibilitychange';
 const TRANSPARENT_COLOR = 'rgba(0, 0, 0, 0)';
 const TRANSPARENT_KEYWORD = 'transparent';
+
+interface ParsedSelectorSegment {
+  classSequence: string;
+  id: string | null;
+  tagName: string;
+}
 
 function createWrapperElement(): HTMLElement {
   const wrapper: HTMLElement = globalThis.document.createElement('div');
@@ -51,6 +59,28 @@ function readString(source: Record<string, unknown>, key: string): string | null
   return typeof value === 'string' ? value : null;
 }
 
+function parseSelectorSegment(segment: string): ParsedSelectorSegment {
+  const match: RegExpMatchArray | null = segment.match(SEGMENT_PATTERN);
+
+  if (match === null) {
+    return {
+      classSequence: '',
+      id: null,
+      tagName: segment.toLowerCase()
+    };
+  }
+
+  return {
+    classSequence: match[3] ?? '',
+    id: match[2] ?? null,
+    tagName: (match[1] ?? '').toLowerCase()
+  };
+}
+
+function getSegmentTagName(segment: string): string {
+  return parseSelectorSegment(segment).tagName;
+}
+
 /**
  * Recorded selectors are absolute (`html > body > ...`). The replay root holds
  * only the body markup, so the document-level segments are dropped. Legacy
@@ -59,16 +89,100 @@ function readString(source: Record<string, unknown>, key: string): string | null
 function normalizeSelector(selector: string): string {
   const parts: string[] = selector.split(SELECTOR_SEPARATOR);
   const isLegacyOrder: boolean =
-    parts.length > 1 && parts[0] !== HTML_ROOT_TAG && parts[parts.length - 1] === HTML_ROOT_TAG;
+    parts.length > 1 &&
+    getSegmentTagName(parts[0] ?? '') !== HTML_ROOT_TAG &&
+    getSegmentTagName(parts[parts.length - 1] ?? '') === HTML_ROOT_TAG;
   const ordered: string[] = isLegacyOrder ? [...parts].reverse() : parts;
   const isDocumentSelector: boolean =
-    ordered.length >= 2 && ordered[0] === HTML_ROOT_TAG && ordered[1].startsWith(BODY_TAG);
+    ordered.length >= 2 &&
+    getSegmentTagName(ordered[0] ?? '') === HTML_ROOT_TAG &&
+    getSegmentTagName(ordered[1] ?? '') === BODY_TAG;
 
   if (isDocumentSelector === false) {
     return ordered.join(SELECTOR_SEPARATOR);
   }
 
   return ordered.slice(2).join(SELECTOR_SEPARATOR);
+}
+
+function findLongestMatchingClass(classNames: string[], value: string): string | null {
+  let match: string | null = null;
+
+  for (const className of classNames) {
+    if (value.startsWith(className) && (match === null || className.length > match.length)) {
+      match = className;
+    }
+  }
+
+  return match;
+}
+
+/**
+ * Legacy recordings contain raw class names, so a class like `m-2.5` was
+ * captured as `.m-2.5` and cannot be split on dots reliably. Matching the
+ * sequence greedily against the element's real class list resolves it without
+ * guessing where one class ends and the next begins.
+ */
+function matchesClassSequence(element: Element, classSequence: string): boolean {
+  const classNames: string[] = Array.from(element.classList);
+  let remaining: string = classSequence;
+
+  while (remaining.length > 0) {
+    if (remaining.startsWith(SELECTOR_CLASS_MARKER) === false) {
+      return false;
+    }
+
+    const candidate: string = remaining.slice(SELECTOR_CLASS_MARKER.length);
+    const match: string | null = findLongestMatchingClass(classNames, candidate);
+
+    if (match === null) {
+      return false;
+    }
+
+    remaining = candidate.slice(match.length);
+  }
+
+  return true;
+}
+
+function matchesSelectorSegment(element: Element, segment: ParsedSelectorSegment): boolean {
+  if (segment.tagName.length > 0 && element.tagName.toLowerCase() !== segment.tagName) {
+    return false;
+  }
+
+  if (segment.id !== null && element.id !== segment.id) {
+    return false;
+  }
+
+  return matchesClassSequence(element, segment.classSequence);
+}
+
+function findElementBySegments(root: ReplayContainer, normalizedSelector: string): Element | null {
+  const segments: ParsedSelectorSegment[] = normalizedSelector
+    .split(SELECTOR_SEPARATOR)
+    .map(parseSelectorSegment);
+  const firstSegment: ParsedSelectorSegment | undefined = segments[0];
+
+  if (firstSegment === undefined) {
+    return null;
+  }
+
+  const isFirstSegmentMatch = (element: Element): boolean => matchesSelectorSegment(element, firstSegment);
+  let candidates: Element[] = Array.from(root.querySelectorAll('*')).filter(isFirstSegmentMatch);
+
+  for (const segment of segments.slice(1)) {
+    candidates = candidates.flatMap((parent: Element): Element[] => {
+      return Array.from(parent.children).filter((child: Element): boolean => {
+        return matchesSelectorSegment(child, segment);
+      });
+    });
+
+    if (candidates.length === 0) {
+      return null;
+    }
+  }
+
+  return candidates[0] ?? null;
 }
 
 function findElement(root: ReplayContainer, selector: string): Element | null {
@@ -83,7 +197,7 @@ function findElement(root: ReplayContainer, selector: string): Element | null {
   } catch (error) {
     console.error('[webrewind.Replayer] Invalid selector', selector, error);
 
-    return null;
+    return findElementBySegments(root, normalized);
   }
 }
 

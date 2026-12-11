@@ -330,4 +330,56 @@ describe('Replayer', () => {
       }, 50);
     });
   });
+
+  it('applies mutations with legacy unescaped selectors', () => {
+    const container = globalThis.document.createElement('div');
+    globalThis.document.body.appendChild(container);
+
+    const events: eventWithTime[] = [
+      {
+        data: {
+          html: `<html><body><div id="box" class="xl:row-start-3 m-2.5" data-state="open"></div></body></html>`,
+          title: 'Replay',
+          url: 'https://localhost/',
+          viewport: { height: 600, width: 800 }
+        },
+        timestamp: 0,
+        type: 2
+      },
+      {
+        data: {
+          attributeName: 'data-state',
+          mutationType: 'attributes',
+          newValue: 'closed',
+          target: 'html.dark > body.header-static > div#box.xl:row-start-3.m-2.5'
+        },
+        timestamp: 10,
+        type: 3
+      }
+    ];
+
+    const replayer = new Replayer(events, {
+      root: container,
+      speed: 1,
+      showWarning: false,
+      showDebug: false,
+      blockClass: 'auditor-block'
+    });
+
+    replayer.play();
+
+    return new Promise<void>((resolve) => {
+      globalThis.setTimeout((): void => {
+        const content: HTMLElement | ShadowRoot = replayer.wrapper.shadowRoot ?? replayer.wrapper;
+        const box: Element | null = content.querySelector('#box');
+
+        assert.ok(box !== null);
+        assert.strictEqual(box.getAttribute('data-state'), 'closed');
+
+        replayer.destroy();
+        container.remove();
+        resolve();
+      }, 50);
+    });
+  });
 });

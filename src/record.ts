@@ -82,6 +82,52 @@ function createEvent(type: EventType, data: unknown): eventWithTime {
   };
 }
 
+const CSS_ESCAPE_REPLACEMENT_CHARACTER = '\uFFFD';
+
+/**
+ * Escapes an id or class name for interpolation into a CSS selector, following
+ * the CSSOM `CSS.escape()` algorithm. Recorded id/class values are arbitrary
+ * strings (e.g. Tailwind classes like `xl:row-start-3`), and raw values make
+ * `querySelector` throw when the selector is replayed.
+ */
+function escapeCssIdentifier(value: string): string {
+  const length: number = value.length;
+  const firstCodeUnit: number = value.charCodeAt(0);
+  let result = '';
+  let index = 0;
+
+  while (index < length) {
+    const codeUnit: number = value.charCodeAt(index);
+    const isControlCharacter: boolean = (codeUnit >= 0x0001 && codeUnit <= 0x001F) || codeUnit === 0x007F;
+    const isLeadingDigit: boolean = index === 0 && codeUnit >= 0x0030 && codeUnit <= 0x0039;
+    const isDigitAfterHyphen: boolean =
+      index === 1 && codeUnit >= 0x0030 && codeUnit <= 0x0039 && firstCodeUnit === 0x002D;
+    const isSafeCharacter: boolean =
+      codeUnit >= 0x0080 ||
+      codeUnit === 0x002D ||
+      codeUnit === 0x005F ||
+      (codeUnit >= 0x0030 && codeUnit <= 0x0039) ||
+      (codeUnit >= 0x0041 && codeUnit <= 0x005A) ||
+      (codeUnit >= 0x0061 && codeUnit <= 0x007A);
+
+    if (codeUnit === 0x0000) {
+      result += CSS_ESCAPE_REPLACEMENT_CHARACTER;
+    } else if (isControlCharacter || isLeadingDigit || isDigitAfterHyphen) {
+      result += `\\${codeUnit.toString(16)} `;
+    } else if (index === 0 && length === 1 && codeUnit === 0x002D) {
+      result += `\\${value.charAt(index)}`;
+    } else if (isSafeCharacter) {
+      result += value.charAt(index);
+    } else {
+      result += `\\${value.charAt(index)}`;
+    }
+
+    index += 1;
+  }
+
+  return result;
+}
+
 function buildCssSelector(target: Element | null): string {
   if (target === null || !(target instanceof Element)) {
     return '';
@@ -94,13 +140,13 @@ function buildCssSelector(target: Element | null): string {
     let selector: string = current.tagName.toLowerCase();
 
     if (current.id) {
-      selector += `#${current.id}`;
+      selector += `#${escapeCssIdentifier(current.id)}`;
     }
 
     const classes: string[] = Array.from(current.classList ?? []);
 
     if (classes.length > 0) {
-      selector += `.${classes.join('.')}`;
+      selector += `.${classes.map(escapeCssIdentifier).join('.')}`;
     }
 
     parts.push(selector);
