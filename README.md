@@ -31,9 +31,15 @@ stop();
 ### Replay (in the issue detail viewer)
 
 ```ts
-import { Replayer } from '@sitelint/webrewind';
+import { Replayer, sanitizeReplayEvents } from '@sitelint/webrewind';
 
-const replayer = new Replayer(events, {
+// Keep only resources the viewer can load without a CSP violation.
+const safeEvents = sanitizeReplayEvents(events, {
+  allowedOrigins: [globalThis.location.origin],
+  baseUrl: recordedPageUrl
+});
+
+const replayer = new Replayer(safeEvents, {
   root: document.querySelector('#replayContainer'),
   speed: 1,
   showWarning: false,
@@ -60,6 +66,16 @@ Starts recording. Returns `stopRecording(): void`.
 - `destroy(): void`
 - `isPlaying(): boolean`
 - `wrapper: HTMLElement`
+
+### `sanitizeReplayEvents(events, options?)`
+
+Returns a sanitized copy of the recorded events: relative asset URLs are resolved against the recorded page, assets from `allowedOrigins` are kept, and every other external resource is neutralized before replay. Event-handler and `javascript:` attributes are removed, and the input array is not mutated.
+
+Options:
+
+- `allowedOrigins` — origins whose assets may load (default: none)
+- `baseUrl` — URL of the recorded page, used to resolve relative paths (default: current location)
+- `blockedImageUrl` — image shown in place of a blocked image (default: transparent GIF)
 
 ## License
 
