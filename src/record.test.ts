@@ -196,4 +196,63 @@ describe('record', () => {
       }, 50);
     });
   });
+
+  it('uses the id attribute when the id property is shadowed by a named element', () => {
+    const events: eventWithTime[] = [];
+    const result = record({
+      emit: (event: eventWithTime): void => {
+        events.push(event);
+      },
+      recordDOM: false
+    });
+
+    assert.ok(result !== undefined);
+
+    const form: HTMLFormElement = globalThis.document.createElement('form');
+
+    form.id = 'shadowed-form';
+
+    const control: HTMLInputElement = globalThis.document.createElement('input');
+
+    form.appendChild(control);
+    globalThis.document.body.appendChild(form);
+
+    // Simulates DOM clobbering: in browsers a named form control shadows form.id.
+    Object.defineProperty(form, 'id', {
+      configurable: true,
+      value: control
+    });
+
+    assert.notStrictEqual(typeof form.id, 'string');
+
+    form.setAttribute('data-state', 'open');
+
+    const verifyRecordedSelector = (resolve: (value: void) => void): void => {
+      result.stop();
+
+      const attributeEvent = events.find((event: eventWithTime): boolean => {
+        return (
+          event.type === 3 &&
+          typeof event.data === 'object' &&
+          event.data !== null &&
+          (event.data as Record<string, unknown>).mutationType === 'attributes'
+        );
+      });
+
+      assert.ok(attributeEvent !== undefined);
+
+      const data: Record<string, unknown> = attributeEvent.data as Record<string, unknown>;
+      const selector: string = data.target as string;
+
+      assert.ok(selector.includes('#shadowed-form'));
+      assert.strictEqual(globalThis.document.querySelector(selector), form);
+
+      form.remove();
+      resolve();
+    };
+
+    return new Promise<void>((resolve) => {
+      globalThis.setTimeout((): void => verifyRecordedSelector(resolve), 50);
+    });
+  });
 });

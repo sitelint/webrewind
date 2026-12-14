@@ -91,6 +91,10 @@ const CSS_ESCAPE_REPLACEMENT_CHARACTER = '\uFFFD';
  * `querySelector` throw when the selector is replayed.
  */
 function escapeCssIdentifier(value: string): string {
+  if (typeof value !== 'string' || value.length === 0) {
+    return '';
+  }
+
   const length: number = value.length;
   const firstCodeUnit: number = value.charCodeAt(0);
   let result = '';
@@ -138,9 +142,12 @@ function buildCssSelector(target: Element | null): string {
 
   while (current !== null && current.nodeType === globalThis.Node.ELEMENT_NODE) {
     let selector: string = current.tagName.toLowerCase();
+    // Named form controls can shadow `current.id` with an element (DOM
+    // clobbering); the attribute always returns the real string value.
+    const idAttribute: string | null = current.getAttribute('id');
 
-    if (current.id) {
-      selector += `#${escapeCssIdentifier(current.id)}`;
+    if (idAttribute !== null && idAttribute.length > 0) {
+      selector += `#${escapeCssIdentifier(idAttribute)}`;
     }
 
     const classes: string[] = Array.from(current.classList ?? []);
