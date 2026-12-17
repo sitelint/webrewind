@@ -30,6 +30,8 @@ Single package:
 npm run build     # tsc
 npm run check     # tsc --noEmit
 npm run lint      # markdownlint + oxlint --fix + dpdm
+npm test          # node:test unit + integration tests
+npm run test:perf # performance regression tests for mutation recording
 ```
 
 ## Public API
