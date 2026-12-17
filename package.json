@@ -62,7 +62,7 @@
     "jsdom": "31.3.0",
     "markdownlint-cli": "0.50.1",
     "oxlint": "1.98.0",
-    "release-it": "21.2.0",
+    "release-it": "21.3.0",
     "tsx": "4.23.16",
     "typescript": "7.0.2"
   }

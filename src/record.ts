@@ -2,14 +2,28 @@ import type { eventWithTime, recordOptions, SamplingStrategy } from './types';
 import { EventType, IncrementalSource } from './types';
 
 export const RECORDING_START_TIME: number = globalThis.Date.now();
-const MAX_BUFFER_EVENTS: number = 5000;
 const MAX_MUTATION_HTML_LENGTH: number = 4000;
+const MUTATION_PROCESS_BUDGET_MS: number = 8;
+const MUTATION_PROCESS_DELAY_MS: number = 0;
+const SELECTOR_CACHE_MAX_SIZE: number = 2000;
+const SELECTOR_SEPARATOR = ' > ';
 const MUTATION_TYPE_ATTRIBUTES = 'attributes';
+const MUTATION_TYPE_CHARACTER_DATA = 'characterData';
 const MUTATION_TYPE_CHILD_LIST = 'childList';
 const TRANSPARENT_COLOR = 'rgba(0, 0, 0, 0)';
 const TRANSPARENT_KEYWORD = 'transparent';
 const _MOUSEMOVE_THROTTLE_MS: number = 100;
 const SCROLL_THROTTLE_MS: number = 150;
+
+interface IOpenElement {
+  childIndex: number;
+  element: Element;
+}
+
+interface IPendingEmission {
+  mutation: MutationRecord;
+  oldValue: string | null;
+}
 
 function getRelativeTime(): number {
   return globalThis.Date.now() - RECORDING_START_TIME;
@@ -27,59 +41,105 @@ function resolveElement(node: Node | null): Element | null {
   return node.parentElement;
 }
 
+function escapeAttributeValue(value: string): string {
+  return value.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;');
+}
+
+function escapeTextContent(value: string): string {
+  return value.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+}
+
+/**
+ * Serializes an element subtree but stops once `maxLength` characters were
+ * produced. `outerHTML` builds the complete markup first (a single added node
+ * on an SPA can be megabytes) and the caller only slices it afterwards, which
+ * blocks the page for no benefit.
+ */
+function serializeElementBounded(root: Element, maxLength: number): string {
+  const parts: string[] = [];
+  let remaining: number = maxLength;
+
+  const append = (chunk: string): boolean => {
+    if (remaining <= 0 || chunk.length === 0) {
+      return remaining > 0;
+    }
+
+    const piece: string = chunk.length > remaining ? chunk.slice(0, remaining) : chunk;
+
+    parts.push(piece);
+    remaining -= piece.length;
+
+    return remaining > 0;
+  };
+
+  const appendOpenTag = (element: Element): boolean => {
+    if (append(`<${element.tagName.toLowerCase()}`) === false) {
+      return false;
+    }
+
+    const attributes: NamedNodeMap = element.attributes;
+
+    for (let index = 0; index < attributes.length; index += 1) {
+      const attribute: Attr = attributes[index];
+
+      if (append(` ${attribute.name}="${escapeAttributeValue(attribute.value)}"`) === false) {
+        return false;
+      }
+    }
+
+    return append('>');
+  };
+
+  if (appendOpenTag(root) === false) {
+    return parts.join('');
+  }
+
+  const stack: IOpenElement[] = [{ childIndex: 0, element: root }];
+
+  while (stack.length > 0 && remaining > 0) {
+    const frame: IOpenElement | undefined = stack.at(-1);
+
+    if (frame === undefined) {
+      break;
+    }
+
+    const children: NodeListOf<ChildNode> = frame.element.childNodes;
+
+    if (frame.childIndex >= children.length) {
+      stack.pop();
+      append(`</${frame.element.tagName.toLowerCase()}>`);
+      continue;
+    }
+
+    const child: ChildNode = children[frame.childIndex];
+
+    frame.childIndex += 1;
+
+    if (child.nodeType === globalThis.Node.ELEMENT_NODE) {
+      const childElement: Element = child as Element;
+
+      if (appendOpenTag(childElement) === false) {
+        break;
+      }
+
+      stack.push({ childIndex: 0, element: childElement });
+      continue;
+    }
+
+    append(escapeTextContent(child.textContent ?? ''));
+  }
+
+  return parts.join('');
+}
+
 function serializeNode(node: Node): string {
   if (node.nodeType === globalThis.Node.ELEMENT_NODE) {
-    return (node as Element).outerHTML;
+    return serializeElementBounded(node as Element, MAX_MUTATION_HTML_LENGTH);
   }
 
-  return node.textContent ?? '';
-}
+  const text: string = node.textContent ?? '';
 
-function collectMutationData(mutation: MutationRecord): Record<string, unknown> {
-  const target: Element | null = resolveElement(mutation.target);
-
-  if (mutation.type === MUTATION_TYPE_CHILD_LIST) {
-    const nextSibling: Element | null =
-      mutation.nextSibling instanceof globalThis.Element ? mutation.nextSibling : null;
-
-    return {
-      addedHtml: Array.from(mutation.addedNodes).map(serializeNode).join('').slice(0, MAX_MUTATION_HTML_LENGTH),
-      mutationType: mutation.type,
-      nextSibling: buildCssSelector(nextSibling),
-      removedHtml: Array.from(mutation.removedNodes).map(serializeNode).join('').slice(0, MAX_MUTATION_HTML_LENGTH),
-      source: IncrementalSource.MouseMove,
-      target: buildCssSelector(target)
-    };
-  }
-
-  if (mutation.type === MUTATION_TYPE_ATTRIBUTES) {
-    const attributeName: string | null = mutation.attributeName;
-
-    return {
-      attributeName,
-      mutationType: mutation.type,
-      newValue: target !== null && attributeName !== null ? target.getAttribute(attributeName) : null,
-      oldValue: mutation.oldValue,
-      source: IncrementalSource.MouseMove,
-      target: buildCssSelector(target)
-    };
-  }
-
-  return {
-    mutationType: mutation.type,
-    newValue: mutation.target.textContent ?? '',
-    oldValue: mutation.oldValue,
-    source: IncrementalSource.MouseMove,
-    target: buildCssSelector(target)
-  };
-}
-
-function createEvent(type: EventType, data: unknown): eventWithTime {
-  return {
-    data,
-    timestamp: getRelativeTime(),
-    type
-  };
+  return text.length > MAX_MUTATION_HTML_LENGTH ? text.slice(0, MAX_MUTATION_HTML_LENGTH) : text;
 }
 
 const CSS_ESCAPE_REPLACEMENT_CHARACTER = '\uFFFD';
@@ -132,35 +192,189 @@ function escapeCssIdentifier(value: string): string {
   return result;
 }
 
-function buildCssSelector(target: Element | null): string {
-  if (target === null || !(target instanceof Element)) {
+function buildElementSegment(element: Element): string {
+  let selector: string = element.tagName.toLowerCase();
+  // Named form controls can shadow `current.id` with an element (DOM
+  // clobbering); the attribute always returns the real string value.
+  const idAttribute: string | null = element.getAttribute('id');
+
+  if (idAttribute !== null && idAttribute.length > 0) {
+    selector += `#${escapeCssIdentifier(idAttribute)}`;
+  }
+
+  const classes: string[] = Array.from(element.classList ?? []);
+
+  if (classes.length > 0) {
+    selector += `.${classes.map(escapeCssIdentifier).join('.')}`;
+  }
+
+  return selector;
+}
+
+/**
+ * A unique id is a stable anchor: recording it alone keeps selectors short no
+ * matter how deep the DOM is, and it stays valid when classes change. The
+ * document root and body are excluded because the replayer strips them from
+ * absolute selectors. `getElementById` returning the element guarantees
+ * `querySelector('#' + id)` resolves to it even with duplicate ids.
+ */
+function getAnchorSelector(element: Element): string | null {
+  const idAttribute: string | null = element.getAttribute('id');
+
+  if (idAttribute === null || idAttribute.length === 0) {
+    return null;
+  }
+
+  if (element === globalThis.document.documentElement || element === globalThis.document.body) {
+    return null;
+  }
+
+  if (globalThis.document.getElementById(idAttribute) !== element) {
+    return null;
+  }
+
+  return `#${escapeCssIdentifier(idAttribute)}`;
+}
+
+function resolveAncestorSelector(element: Element, selectorCache: Map<Element, string>): string {
+  const cachedSelector: string | undefined = selectorCache.get(element);
+
+  if (cachedSelector !== undefined) {
+    return cachedSelector;
+  }
+
+  const anchorSelector: string | null = getAnchorSelector(element);
+  let selector: string;
+
+  if (anchorSelector !== null) {
+    selector = anchorSelector;
+  } else {
+    const segment: string = buildElementSegment(element);
+    const parent: Element | null = element.parentElement;
+
+    selector =
+      parent === null ? segment : `${resolveAncestorSelector(parent, selectorCache)}${SELECTOR_SEPARATOR}${segment}`;
+  }
+
+  selectorCache.set(element, selector);
+
+  return selector;
+}
+
+function buildCssSelector(target: Element | null, selectorCache?: Map<Element, string>): string {
+  if (target === null || (target instanceof globalThis.Element) === false) {
     return '';
   }
 
-  const parts: string[] = [];
-  let current: Element | null = target;
+  const cache: Map<Element, string> = selectorCache ?? new Map();
+  const targetSegment: string = buildElementSegment(target);
+  const parent: Element | null = target.parentElement;
 
-  while (current !== null && current.nodeType === globalThis.Node.ELEMENT_NODE) {
-    let selector: string = current.tagName.toLowerCase();
-    // Named form controls can shadow `current.id` with an element (DOM
-    // clobbering); the attribute always returns the real string value.
-    const idAttribute: string | null = current.getAttribute('id');
-
-    if (idAttribute !== null && idAttribute.length > 0) {
-      selector += `#${escapeCssIdentifier(idAttribute)}`;
-    }
-
-    const classes: string[] = Array.from(current.classList ?? []);
-
-    if (classes.length > 0) {
-      selector += `.${classes.map(escapeCssIdentifier).join('.')}`;
-    }
-
-    parts.push(selector);
-    current = current.parentElement;
+  if (parent === null) {
+    return targetSegment;
   }
 
-  return parts.reverse().join(' > ');
+  return `${resolveAncestorSelector(parent, cache)}${SELECTOR_SEPARATOR}${targetSegment}`;
+}
+
+function collectMutationData(
+  mutation: MutationRecord,
+  selectorCache: Map<Element, string>,
+  oldValue: string | null
+): Record<string, unknown> {
+  const target: Element | null = resolveElement(mutation.target);
+
+  if (mutation.type === MUTATION_TYPE_CHILD_LIST) {
+    const nextSibling: Element | null =
+      mutation.nextSibling instanceof globalThis.Element ? mutation.nextSibling : null;
+
+    return {
+      addedHtml: Array.from(mutation.addedNodes).map(serializeNode).join('').slice(0, MAX_MUTATION_HTML_LENGTH),
+      mutationType: mutation.type,
+      nextSibling: buildCssSelector(nextSibling, selectorCache),
+      removedHtml: Array.from(mutation.removedNodes).map(serializeNode).join('').slice(0, MAX_MUTATION_HTML_LENGTH),
+      source: IncrementalSource.MouseMove,
+      target: buildCssSelector(target, selectorCache)
+    };
+  }
+
+  if (mutation.type === MUTATION_TYPE_ATTRIBUTES) {
+    const attributeName: string | null = mutation.attributeName;
+
+    return {
+      attributeName,
+      mutationType: mutation.type,
+      newValue: target !== null && attributeName !== null ? target.getAttribute(attributeName) : null,
+      oldValue,
+      source: IncrementalSource.MouseMove,
+      target: buildCssSelector(target, selectorCache)
+    };
+  }
+
+  return {
+    mutationType: mutation.type,
+    newValue: mutation.target.textContent ?? '',
+    oldValue,
+    source: IncrementalSource.MouseMove,
+    target: buildCssSelector(target, selectorCache)
+  };
+}
+
+function createEvent(type: EventType, data: unknown): eventWithTime {
+  return {
+    data,
+    timestamp: getRelativeTime(),
+    type
+  };
+}
+
+function canMergeMutations(pendingMutation: MutationRecord, mutation: MutationRecord): boolean {
+  if (pendingMutation.type !== mutation.type || pendingMutation.target !== mutation.target) {
+    return false;
+  }
+
+  if (mutation.type === MUTATION_TYPE_ATTRIBUTES) {
+    return pendingMutation.attributeName === mutation.attributeName;
+  }
+
+  return mutation.type === MUTATION_TYPE_CHARACTER_DATA;
+}
+
+/**
+ * The wheel of the recorded page must survive into the platform viewer, which
+ * may run in the opposite color scheme.
+ */
+function isOpaqueColor(color: string): boolean {
+  if (color.length === 0) {
+    return false;
+  }
+
+  return color !== TRANSPARENT_KEYWORD && color !== TRANSPARENT_COLOR;
+}
+
+function resolvePageBackgroundColor(): string {
+  const bodyColor: string = globalThis.getComputedStyle(globalThis.document.body).backgroundColor;
+
+  if (isOpaqueColor(bodyColor)) {
+    return bodyColor;
+  }
+
+  const rootColor: string = globalThis.getComputedStyle(globalThis.document.documentElement).backgroundColor;
+
+  return isOpaqueColor(rootColor) ? rootColor : '';
+}
+
+function captureFullSnapshot(): unknown {
+  return {
+    backgroundColor: resolvePageBackgroundColor(),
+    html: globalThis.document.documentElement.outerHTML,
+    title: globalThis.document.title,
+    url: globalThis.location.href,
+    viewport: {
+      height: globalThis.innerHeight,
+      width: globalThis.innerWidth
+    }
+  };
 }
 
 function getAccessibleName(target: Element): string {
@@ -204,53 +418,20 @@ function isSensitiveInput(target: Element): boolean {
   return type === 'password' || type === 'search';
 }
 
-function isOpaqueColor(color: string): boolean {
-  if (color.length === 0) {
-    return false;
-  }
-
-  return color !== TRANSPARENT_KEYWORD && color !== TRANSPARENT_COLOR;
-}
-
-/**
- * The wheel of the recorded page must survive into the platform viewer, which
- * may run in the opposite color scheme.
- */
-function resolvePageBackgroundColor(): string {
-  const bodyColor: string = globalThis.getComputedStyle(globalThis.document.body).backgroundColor;
-
-  if (isOpaqueColor(bodyColor)) {
-    return bodyColor;
-  }
-
-  const rootColor: string = globalThis.getComputedStyle(globalThis.document.documentElement).backgroundColor;
-
-  return isOpaqueColor(rootColor) ? rootColor : '';
-}
-
-function captureFullSnapshot(): unknown {
-  return {
-    backgroundColor: resolvePageBackgroundColor(),
-    html: globalThis.document.documentElement.outerHTML,
-    title: globalThis.document.title,
-    url: globalThis.location.href,
-    viewport: {
-      height: globalThis.innerHeight,
-      width: globalThis.innerWidth
-    }
-  };
-}
-
 export function record(options: recordOptions): { stop: () => void } | undefined {
   const emit: (event: eventWithTime, isCheckout?: boolean) => void = options.emit;
   const recordDOM: boolean = options.recordDOM ?? true;
   const _sampling: SamplingStrategy = options.sampling ?? {};
 
-  const events: eventWithTime[] = [];
+  const pendingMutations: MutationRecord[] = [];
+  const selectorCache: Map<Element, string> = new Map();
   let isRecording: boolean = true;
   const _lastMouseMoveTime: number = 0;
   let lastScrollTime: number = 0;
   let mutationObserver: MutationObserver | null = null;
+  let mutationProcessingTimer: ReturnType<typeof globalThis.setTimeout> | null = null;
+  let pendingEmission: IPendingEmission | null = null;
+  let pendingMutationOffset: number = 0;
   let clickListener: ((event: MouseEvent) => void) | null = null;
   let keydownListener: ((event: KeyboardEvent) => void) | null = null;
   let scrollListener: (() => void) | null = null;
@@ -262,13 +443,106 @@ export function record(options: recordOptions): { stop: () => void } | undefined
       return;
     }
 
-    events.push(event);
+    emit(event);
+  }
 
-    if (events.length > MAX_BUFFER_EVENTS) {
-      events.shift();
+  function flushPendingEmission(): void {
+    const emission: IPendingEmission | null = pendingEmission;
+
+    if (emission === null) {
+      return;
     }
 
-    emit(event);
+    pendingEmission = null;
+    processMutation(emission.mutation, emission.oldValue);
+  }
+
+  function processMutation(mutation: MutationRecord, oldValue: string | null): void {
+    const target: Element | null = resolveElement(mutation.target);
+
+    if (mutation.type === MUTATION_TYPE_ATTRIBUTES) {
+      if (target === null || target.isConnected === false) {
+        return;
+      }
+
+      const attributeName: string | null = mutation.attributeName;
+
+      if (attributeName !== null && target.getAttribute(attributeName) === oldValue) {
+        return;
+      }
+    } else if (mutation.type === MUTATION_TYPE_CHARACTER_DATA) {
+      if (mutation.target.isConnected === false) {
+        return;
+      }
+
+      if ((mutation.target.textContent ?? '') === oldValue) {
+        return;
+      }
+    }
+
+    emitEvent(createEvent(EventType.IncrementalSnapshot, collectMutationData(mutation, selectorCache, oldValue)));
+  }
+
+  function processPendingMutations(): void {
+    mutationProcessingTimer = null;
+
+    if (isRecording === false) {
+      pendingMutations.length = 0;
+      pendingMutationOffset = 0;
+      pendingEmission = null;
+      selectorCache.clear();
+
+      return;
+    }
+
+    const startTime: number = globalThis.Date.now();
+
+    while (pendingMutationOffset < pendingMutations.length) {
+      const mutation: MutationRecord = pendingMutations[pendingMutationOffset];
+
+      pendingMutationOffset += 1;
+
+      const pending: IPendingEmission | null = pendingEmission;
+
+      if (pending !== null && canMergeMutations(pending.mutation, mutation)) {
+        pendingEmission = { mutation, oldValue: pending.oldValue };
+      } else {
+        flushPendingEmission();
+        pendingEmission = { mutation, oldValue: mutation.oldValue };
+      }
+
+      if (globalThis.Date.now() - startTime >= MUTATION_PROCESS_BUDGET_MS) {
+        break;
+      }
+    }
+
+    flushPendingEmission();
+
+    if (pendingMutationOffset >= pendingMutations.length) {
+      pendingMutations.length = 0;
+      pendingMutationOffset = 0;
+      selectorCache.clear();
+
+      return;
+    }
+
+    // Drop the processed prefix; the rest stays queued in order.
+    pendingMutations.splice(0, pendingMutationOffset);
+    pendingMutationOffset = 0;
+
+    if (selectorCache.size > SELECTOR_CACHE_MAX_SIZE) {
+      selectorCache.clear();
+    }
+
+    scheduleMutationProcessing();
+  }
+
+  function scheduleMutationProcessing(): void {
+    if (mutationProcessingTimer !== null) {
+      return;
+    }
+
+    mutationProcessingTimer = globalThis.setTimeout(processPendingMutations, MUTATION_PROCESS_DELAY_MS);
   }
 
   function observeMutations(): void {
@@ -282,8 +556,10 @@ export function record(options: recordOptions): { stop: () => void } | undefined
       }
 
       for (const mutation of mutations) {
-        emitEvent(createEvent(EventType.IncrementalSnapshot, collectMutationData(mutation)));
+        pendingMutations.push(mutation);
       }
+
+      scheduleMutationProcessing();
     };
 
     mutationObserver = new globalThis.MutationObserver(onMutations);
@@ -307,6 +583,16 @@ export function record(options: recordOptions): { stop: () => void } | undefined
       mutationObserver.disconnect();
       mutationObserver = null;
     }
+
+    if (mutationProcessingTimer !== null) {
+      globalThis.clearTimeout(mutationProcessingTimer);
+      mutationProcessingTimer = null;
+    }
+
+    pendingMutations.length = 0;
+    pendingMutationOffset = 0;
+    pendingEmission = null;
+    selectorCache.clear();
 
     if (clickListener !== null && globalThis.document !== null) {
       globalThis.document.removeEventListener('click', clickListener, true);

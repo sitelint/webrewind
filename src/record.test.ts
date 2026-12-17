@@ -197,6 +197,148 @@ describe('record', () => {
     });
   });
 
+  it('coalesces consecutive mutations of the same attribute into one event', () => {
+    const events: eventWithTime[] = [];
+    const result = record({
+      emit: (event: eventWithTime): void => {
+        events.push(event);
+      },
+      recordDOM: false
+    });
+
+    assert.ok(result !== undefined);
+
+    const element = globalThis.document.createElement('div');
+
+    element.id = 'coalesced-attribute';
+    globalThis.document.body.appendChild(element);
+    element.setAttribute('data-state', 'first');
+    element.setAttribute('data-state', 'second');
+    element.setAttribute('data-state', 'third');
+
+    const isDataStateEvent = (event: eventWithTime): boolean => {
+      if (event.type !== 3 || typeof event.data !== 'object' || event.data === null) {
+        return false;
+      }
+
+      const data: Record<string, unknown> = event.data as Record<string, unknown>;
+
+      return data.mutationType === 'attributes' && data.attributeName === 'data-state';
+    };
+
+    const verifyCoalescedEvents = (resolve: (value: void) => void): void => {
+      result.stop();
+      element.remove();
+
+      const attributeEvents: eventWithTime[] = events.filter(isDataStateEvent);
+
+      assert.strictEqual(attributeEvents.length, 1);
+      assert.strictEqual((attributeEvents[0].data as Record<string, unknown>).newValue, 'third');
+
+      resolve();
+    };
+
+    return new Promise<void>((resolve) => {
+      globalThis.setTimeout((): void => verifyCoalescedEvents(resolve), 50);
+    });
+  });
+
+  it('bounds the serialized html of large added subtrees', () => {
+    const events: eventWithTime[] = [];
+    const result = record({
+      emit: (event: eventWithTime): void => {
+        events.push(event);
+      },
+      recordDOM: false
+    });
+
+    assert.ok(result !== undefined);
+
+    const container = globalThis.document.createElement('section');
+    const filler = globalThis.document.createElement('span');
+
+    filler.textContent = 'x'.repeat(10000);
+    container.appendChild(filler);
+    globalThis.document.body.appendChild(container);
+
+    const hasAddedHtml = (event: eventWithTime): boolean => {
+      if (event.type !== 3 || typeof event.data !== 'object' || event.data === null) {
+        return false;
+      }
+
+      const data: Record<string, unknown> = event.data as Record<string, unknown>;
+      const addedHtml: unknown = data.addedHtml;
+
+      return data.mutationType === 'childList' && typeof addedHtml === 'string' && addedHtml.length > 0;
+    };
+
+    const verifyBoundedHtml = (resolve: (value: void) => void): void => {
+      result.stop();
+      container.remove();
+
+      const childListEvent = events.find(hasAddedHtml);
+
+      assert.ok(childListEvent !== undefined);
+
+      const addedHtml: string = (childListEvent.data as Record<string, unknown>).addedHtml as string;
+
+      assert.ok(addedHtml.length <= 4000);
+
+      resolve();
+    };
+
+    return new Promise<void>((resolve) => {
+      globalThis.setTimeout((): void => verifyBoundedHtml(resolve), 50);
+    });
+  });
+
+  it('anchors selectors at the nearest unique id ancestor', () => {
+    const events: eventWithTime[] = [];
+    const result = record({
+      emit: (event: eventWithTime): void => {
+        events.push(event);
+      },
+      recordDOM: false
+    });
+
+    assert.ok(result !== undefined);
+
+    const parent = globalThis.document.createElement('div');
+    const child = globalThis.document.createElement('span');
+
+    parent.id = 'anchor-parent';
+    globalThis.document.body.appendChild(parent);
+    parent.appendChild(child);
+    child.setAttribute('data-state', 'open');
+
+    const isAttributeEvent = (event: eventWithTime): boolean => {
+      if (event.type !== 3 || typeof event.data !== 'object' || event.data === null) {
+        return false;
+      }
+
+      return (event.data as Record<string, unknown>).mutationType === 'attributes';
+    };
+
+    const verifyAnchoredSelector = (resolve: (value: void) => void): void => {
+      result.stop();
+      parent.remove();
+
+      const attributeEvent = events.find(isAttributeEvent);
+
+      assert.ok(attributeEvent !== undefined);
+
+      const data: Record<string, unknown> = attributeEvent.data as Record<string, unknown>;
+
+      assert.strictEqual(data.target, '#anchor-parent > span');
+
+      resolve();
+    };
+
+    return new Promise<void>((resolve) => {
+      globalThis.setTimeout((): void => verifyAnchoredSelector(resolve), 50);
+    });
+  });
+
   it('uses the id attribute when the id property is shadowed by a named element', () => {
     const events: eventWithTime[] = [];
     const result = record({
