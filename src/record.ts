@@ -5,6 +5,8 @@ export const RECORDING_START_TIME: number = globalThis.Date.now();
 const MAX_MUTATION_HTML_LENGTH: number = 4000;
 const MUTATION_PROCESS_BUDGET_MS: number = 8;
 const MUTATION_PROCESS_DELAY_MS: number = 0;
+const MUTATION_PROCESS_IDLE_TIMEOUT_MS: number = 1000;
+const MUTATION_TASK_PRIORITY_BACKGROUND = 'background';
 const SELECTOR_CACHE_MAX_SIZE: number = 2000;
 const SELECTOR_SEPARATOR = ' > ';
 const MUTATION_TYPE_ATTRIBUTES = 'attributes';
@@ -429,6 +431,8 @@ export function record(options: recordOptions): { stop: () => void } | undefined
   const _lastMouseMoveTime: number = 0;
   let lastScrollTime: number = 0;
   let mutationObserver: MutationObserver | null = null;
+  let mutationProcessingIdleHandle: number | null = null;
+  let mutationProcessingTaskScheduled: boolean = false;
   let mutationProcessingTimer: ReturnType<typeof globalThis.setTimeout> | null = null;
   let pendingEmission: IPendingEmission | null = null;
   let pendingMutationOffset: number = 0;
@@ -483,9 +487,7 @@ export function record(options: recordOptions): { stop: () => void } | undefined
     emitEvent(createEvent(EventType.IncrementalSnapshot, collectMutationData(mutation, selectorCache, oldValue)));
   }
 
-  function processPendingMutations(): void {
-    mutationProcessingTimer = null;
-
+  function processPendingMutations(budgetMs: number): void {
     if (isRecording === false) {
       pendingMutations.length = 0;
       pendingMutationOffset = 0;
@@ -511,7 +513,7 @@ export function record(options: recordOptions): { stop: () => void } | undefined
         pendingEmission = { mutation, oldValue: mutation.oldValue };
       }
 
-      if (globalThis.Date.now() - startTime >= MUTATION_PROCESS_BUDGET_MS) {
+      if (globalThis.Date.now() - startTime >= budgetMs) {
         break;
       }
     }
@@ -537,12 +539,59 @@ export function record(options: recordOptions): { stop: () => void } | undefined
     scheduleMutationProcessing();
   }
 
+  function processMutationsInIdle(deadline: IdleDeadline): void {
+    mutationProcessingIdleHandle = null;
+
+    const availableMs: number = deadline.didTimeout ? MUTATION_PROCESS_BUDGET_MS : deadline.timeRemaining();
+    const budgetMs: number = Math.min(MUTATION_PROCESS_BUDGET_MS, availableMs);
+
+    processPendingMutations(budgetMs);
+  }
+
+  function processMutationsOnTask(): void {
+    mutationProcessingTaskScheduled = false;
+
+    processPendingMutations(MUTATION_PROCESS_BUDGET_MS);
+  }
+
+  function processMutationsOnTimer(): void {
+    mutationProcessingTimer = null;
+
+    processPendingMutations(MUTATION_PROCESS_BUDGET_MS);
+  }
+
+  function onBackgroundTaskError(error: unknown): void {
+    console.error('[webrewind.record] Background mutation processing failed', error);
+  }
+
   function scheduleMutationProcessing(): void {
-    if (mutationProcessingTimer !== null) {
+    if (
+      mutationProcessingTimer !== null ||
+      mutationProcessingIdleHandle !== null ||
+      mutationProcessingTaskScheduled
+    ) {
       return;
     }
 
-    mutationProcessingTimer = globalThis.setTimeout(processPendingMutations, MUTATION_PROCESS_DELAY_MS);
+    if (typeof globalThis.requestIdleCallback === 'function' && typeof globalThis.cancelIdleCallback === 'function') {
+      // The timeout keeps the backlog draining on pages that never go idle.
+      mutationProcessingIdleHandle = globalThis.requestIdleCallback(processMutationsInIdle, {
+        timeout: MUTATION_PROCESS_IDLE_TIMEOUT_MS
+      });
+
+      return;
+    }
+
+    if (typeof globalThis.scheduler === 'object' && globalThis.scheduler !== null && typeof globalThis.scheduler.postTask === 'function') {
+      mutationProcessingTaskScheduled = true;
+      globalThis.scheduler
+        .postTask(processMutationsOnTask, { priority: MUTATION_TASK_PRIORITY_BACKGROUND })
+        .catch(onBackgroundTaskError);
+
+      return;
+    }
+
+    mutationProcessingTimer = globalThis.setTimeout(processMutationsOnTimer, MUTATION_PROCESS_DELAY_MS);
   }
 
   function observeMutations(): void {
@@ -584,6 +633,11 @@ export function record(options: recordOptions): { stop: () => void } | undefined
       mutationObserver = null;
     }
 
+    if (mutationProcessingIdleHandle !== null) {
+      globalThis.cancelIdleCallback(mutationProcessingIdleHandle);
+      mutationProcessingIdleHandle = null;
+    }
+
     if (mutationProcessingTimer !== null) {
       globalThis.clearTimeout(mutationProcessingTimer);
       mutationProcessingTimer = null;
@@ -592,29 +646,38 @@ export function record(options: recordOptions): { stop: () => void } | undefined
     pendingMutations.length = 0;
     pendingMutationOffset = 0;
     pendingEmission = null;
+    mutationProcessingTaskScheduled = false;
     selectorCache.clear();
 
-    if (clickListener !== null && globalThis.document !== null) {
+    if (
+      typeof clickListener === 'function' &&
+      typeof globalThis.document === 'object' &&
+      globalThis.document !== null
+    ) {
       globalThis.document.removeEventListener('click', clickListener, true);
       clickListener = null;
     }
 
-    if (keydownListener !== null && globalThis.document !== null) {
+    if (
+      typeof keydownListener === 'function' &&
+      typeof globalThis.document === 'object' &&
+      globalThis.document !== null
+    ) {
       globalThis.document.removeEventListener('keydown', keydownListener, true);
       keydownListener = null;
     }
 
-    if (scrollListener !== null) {
+    if (typeof scrollListener === 'function') {
       globalThis.removeEventListener('scroll', scrollListener, true);
       scrollListener = null;
     }
 
-    if (visibilityListener !== null) {
+    if (typeof visibilityListener === 'function') {
       globalThis.removeEventListener('visibilitychange', visibilityListener);
       visibilityListener = null;
     }
 
-    if (popStateListener !== null) {
+    if (typeof popStateListener === 'function') {
       globalThis.removeEventListener('popstate', popStateListener);
       popStateListener = null;
     }

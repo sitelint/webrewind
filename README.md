@@ -57,6 +57,8 @@ replayer.destroy(); // cleanup
 
 Starts recording. Returns `stopRecording(): void`.
 
+Mutation records are queued in memory and drained in `requestIdleCallback` slices using `deadline.timeRemaining()`, capped at 8 ms per slice. A `{ timeout: 1000 }` guarantees the backlog still drains when the page never idles, and `stopRecording()` cancels pending idle work. Where `requestIdleCallback` is unavailable, processing uses `scheduler.postTask` with `'background'` priority when supported, and `setTimeout` otherwise.
+
 ### `class Replayer`
 
 - `constructor(events: eventWithTime[], config: ReplayerConfig)`

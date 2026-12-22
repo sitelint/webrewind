@@ -397,4 +397,155 @@ describe('record', () => {
       globalThis.setTimeout((): void => verifyRecordedSelector(resolve), 50);
     });
   });
+
+  it('falls back to timer scheduling when requestIdleCallback is unavailable', () => {
+    const events: eventWithTime[] = [];
+    const idleCallback: typeof globalThis.requestIdleCallback = globalThis.requestIdleCallback;
+    const scheduler: typeof globalThis.scheduler = globalThis.scheduler;
+
+    Object.defineProperty(globalThis, 'requestIdleCallback', {
+      configurable: true,
+      value: undefined,
+      writable: true
+    });
+
+    Object.defineProperty(globalThis, 'scheduler', {
+      configurable: true,
+      value: undefined,
+      writable: true
+    });
+
+    const restoreGlobals = (): void => {
+      Object.defineProperty(globalThis, 'requestIdleCallback', {
+        configurable: true,
+        value: idleCallback,
+        writable: true
+      });
+
+      Object.defineProperty(globalThis, 'scheduler', {
+        configurable: true,
+        value: scheduler,
+        writable: true
+      });
+    };
+
+    const result = record({
+      emit: (event: eventWithTime): void => {
+        events.push(event);
+      },
+      recordDOM: false
+    });
+
+    assert.ok(result !== undefined);
+
+    const element = globalThis.document.createElement('div');
+
+    globalThis.document.body.appendChild(element);
+    element.setAttribute('data-fallback', 'timer');
+
+    const isAttributeEvent = (event: eventWithTime): boolean => {
+      return (
+        event.type === 3 &&
+        typeof event.data === 'object' &&
+        event.data !== null &&
+        (event.data as Record<string, unknown>).mutationType === 'attributes'
+      );
+    };
+
+    const verifyFallbackEvent = (resolve: (value: void) => void): void => {
+      try {
+        result.stop();
+        element.remove();
+
+        assert.ok(events.find(isAttributeEvent) !== undefined);
+        resolve();
+      } finally {
+        restoreGlobals();
+      }
+    };
+
+    return new Promise<void>((resolve) => {
+      globalThis.setTimeout((): void => verifyFallbackEvent(resolve), 50);
+    });
+  });
+
+  it('uses background scheduler tasks when requestIdleCallback is unavailable', () => {
+    const events: eventWithTime[] = [];
+    const idleCallback: typeof globalThis.requestIdleCallback = globalThis.requestIdleCallback;
+    const scheduler: typeof globalThis.scheduler = globalThis.scheduler;
+    let postTaskCalls = 0;
+
+    Object.defineProperty(globalThis, 'requestIdleCallback', {
+      configurable: true,
+      value: undefined,
+      writable: true
+    });
+
+    Object.defineProperty(globalThis, 'scheduler', {
+      configurable: true,
+      value: {
+        postTask: (callback: () => void): Promise<void> => {
+          postTaskCalls += 1;
+          globalThis.setTimeout(callback, 0);
+
+          return Promise.resolve();
+        }
+      },
+      writable: true
+    });
+
+    const restoreGlobals = (): void => {
+      Object.defineProperty(globalThis, 'requestIdleCallback', {
+        configurable: true,
+        value: idleCallback,
+        writable: true
+      });
+
+      Object.defineProperty(globalThis, 'scheduler', {
+        configurable: true,
+        value: scheduler,
+        writable: true
+      });
+    };
+
+    const result = record({
+      emit: (event: eventWithTime): void => {
+        events.push(event);
+      },
+      recordDOM: false
+    });
+
+    assert.ok(result !== undefined);
+
+    const element = globalThis.document.createElement('div');
+
+    globalThis.document.body.appendChild(element);
+    element.setAttribute('data-fallback', 'scheduler');
+
+    const isAttributeEvent = (event: eventWithTime): boolean => {
+      return (
+        event.type === 3 &&
+        typeof event.data === 'object' &&
+        event.data !== null &&
+        (event.data as Record<string, unknown>).mutationType === 'attributes'
+      );
+    };
+
+    const verifyScheduledEvent = (resolve: (value: void) => void): void => {
+      try {
+        result.stop();
+        element.remove();
+
+        assert.ok(postTaskCalls > 0);
+        assert.ok(events.find(isAttributeEvent) !== undefined);
+        resolve();
+      } finally {
+        restoreGlobals();
+      }
+    };
+
+    return new Promise<void>((resolve) => {
+      globalThis.setTimeout((): void => verifyScheduledEvent(resolve), 50);
+    });
+  });
 });

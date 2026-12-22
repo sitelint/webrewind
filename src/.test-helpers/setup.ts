@@ -65,6 +65,35 @@ Object.defineProperty(globalThis, 'cancelAnimationFrame', {
   writable: true
 });
 
+const IDLE_CALLBACK_BUDGET_MS = 8;
+
+const runIdleCallback = (callback: (deadline: IdleDeadline) => void): void => {
+  const deadlineStart: number = globalThis.Date.now();
+
+  callback({
+    didTimeout: false,
+    timeRemaining: (): number => {
+      return Math.max(0, IDLE_CALLBACK_BUDGET_MS - (globalThis.Date.now() - deadlineStart));
+    }
+  });
+};
+
+Object.defineProperty(globalThis, 'requestIdleCallback', {
+  configurable: true,
+  value: (callback: (deadline: IdleDeadline) => void): number => {
+    return globalThis.setTimeout((): void => runIdleCallback(callback), 0) as unknown as number;
+  },
+  writable: true
+});
+
+Object.defineProperty(globalThis, 'cancelIdleCallback', {
+  configurable: true,
+  value: (handle: number): void => {
+    globalThis.clearTimeout(handle);
+  },
+  writable: true
+});
+
 Object.defineProperty(globalThis, 'getComputedStyle', {
   configurable: true,
   value: domWindow.getComputedStyle.bind(domWindow),
