@@ -98,7 +98,7 @@ Properties:
 14. **Parentheses around arrow function arguments** – always wrap arrow function arguments in parentheses, even for single parameters. Use `(x) => x * 2` not `x => x * 2`.
 15. **Prefer early returns over nested if blocks** – avoid large `if` blocks by inverting conditions and returning early. Keep nesting to a minimum (max 2-3 levels deep).
 16. **No async misuse at top-level** – wrap top-level async logic in an immediately invoked function expression (IIFE) or use a named function that gets called. Never leave top-level `await` unhandled.
-17. **Explicit type checking** – don't check just for `undefined`. Always validate that the value matches the expected type. Watch for the `null` trap: `typeof null === 'object'`. Always explicitly exclude `null` when checking for objects. For example, use `typeof value === 'object' && value !== null` instead of just `typeof value === 'object'`.
+17. **Explicit type checking** – don't check just for `undefined`. Always validate that the value matches the expected type. Watch for the `null` trap: `typeof null === 'object'`. Always explicitly exclude `null` when checking for objects. For example, use `typeof value === 'object' && value !== null` instead of just `typeof value === 'object'`. A bare `value !== null` is not a type check either – it rejects only `null` and still accepts `undefined`, strings, numbers or arrays. For example, test a listener with `typeof listener === 'function'`, not `listener !== null`.
 17.1. **Complete explicit types** – include all relevant runtime states in explicit type annotations, including `null` and `undefined` when an API can return them. For example, use `RegExpMatchArray | null` for `String.match()`, not only `RegExpMatchArray`.
 18. **Class member order** – maintain the following order within classes:
     - Class properties: `protected`, `private`, `public` (alphabetically within each group)
@@ -172,6 +172,15 @@ Properties:
    metas.forEach(collectItem);
    ```
 
+45. **No `!!` coercion** – never use the double-bang to coerce a value to a boolean; use `Boolean(value)` instead, or an explicit type check when the shape matters (rule 36). A bare `!` stays allowed only for boolean assignment/toggling (rule 5).
+46. **Validate HTML with SiteLint Auditor** – every HTML template or web page change must be validated with the SiteLint Auditor (`audit_html`) using WCAG 2.2 Level AA plus SiteLint best practices before the change is considered complete. Fix any reported violations (other than known false positives such as the accessibility-overlay warning) and re-run the audit until it passes.
+47. **No inline styles** – do not use the `style` attribute or inline `style="..."` in HTML/templates or dynamically set `.style.*` in TypeScript/JavaScript unless justified (e.g., a truly dynamic, data-driven value that cannot be expressed via a class). Prefer CSS classes and variables; if an inline style is unavoidable, add a comment explaining why.
+48. **No redundant comments** – a comment must not repeat what the code below says (e.g. `// increment counter by 1` above `count += 1`). Comments explain _why_, not _what_.
+49. **No silent error swallowing** – never write `catch (e) {}`. Errors that disappear now resurface in production. Log them or rethrow them.
+50. **No type escapes without justification** – avoid `as any` and `@ts-ignore`. If defining the correct type takes two minutes, write it instead.
+51. **No single-use wrapper functions** – a function used only once that merely calls another function under a new name is indirection without value. Call the target directly.
+52. **No marketing fluff in READMEs** – avoid vacuous phrases like "comprehensive, robust solution". Say what the thing does, not that it sounds good.
+
 ## Git rules
 
 1. **Do not commit changes to git until explicitly requested** – never run `git commit` unless the user explicitly asks.
@@ -179,7 +188,7 @@ Properties:
 
 ## Before finishing: style self-audit
 
-MANDATORY: after any code change, audit your own diff against rules 1–43 above BEFORE presenting the work as done. Audit the diff you produced, not the whole repo.
+MANDATORY: after any code change, audit your own diff against rules 1–52 above BEFORE presenting the work as done. Audit the diff you produced, not the whole repo.
 
 Procedure:
 
@@ -188,6 +197,8 @@ Procedure:
    - Rule 10: every `await` is inside a `try`/`catch` block.
    - Rule 11/9: fully qualified globals (`globalThis.setTimeout`, `globalThis.fetch`, `globalThis.URL`) – exceptions only `console` and `document`.
    - Rule 12/36: no `!` or truthiness on non-booleans in conditions – use `value === false`, `value === null`, `Array.isArray(value)`, `typeof` checks.
+   - Rule 17: no bare `value !== null` as a type check – it accepts `undefined` and every non-null type; validate with `typeof`/`instanceof` instead.
+   - Rule 45: no `!!` coercion – use `Boolean(value)` or an explicit type check.
    - Rule 3: object properties sorted alphabetically (including enum members, interface members, typed literals).
    - Rule 18: class member order – properties (protected, private, public), constructor, methods (protected, private, public), alphabetical within each group.
    - Rule 19: no repeated string literals – extract `const`/enum constants (including strings embedded in injected/eval code).
